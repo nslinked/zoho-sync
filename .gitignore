@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+.refresh_token
+.oauth_response.json
+
+__pycache__/
+*.py[cod]
+
+.DS_Store
+
+*.db
+*.db-journal
+*.db-wal
+*.db-shm

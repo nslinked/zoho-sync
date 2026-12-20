@@ -1,0 +1,9 @@
+{
+  "sqltools.connections": [
+    {
+      "name": "Zoho Challans",
+      "driver": "SQLite",
+      "database": "${workspaceFolder}/challans.db"
+    }
+  ]
+}
