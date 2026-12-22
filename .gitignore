@@ -3,6 +3,8 @@
 !.env.example
 .refresh_token
 .oauth_response.json
+.access_token.json
+.access_token.json.tmp
 
 __pycache__/
 *.py[cod]

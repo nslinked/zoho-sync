@@ -2,8 +2,9 @@
 """
 Sync Zoho Books delivery challans + invoices (and their line items) into challans.db.
 
-Read-only against Books: only GET requests. The single POST goes to Zoho's OAuth
-endpoint to mint an access token from the stored refresh token.
+Sync uses only GET requests against Books. The Books.post helper is for separate
+write tools (for example record_payment.py). OAuth token minting is the only
+POST made by sync itself.
 
 Usage: python3 sync.py
 """
@@ -27,6 +28,8 @@ DAILY_LIMIT_CODE = 45              # Zoho "daily API limit exceeded"
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENV_PATH = os.path.join(HERE, ".env")
 RT_PATH = os.path.join(HERE, ".refresh_token")
+TOKEN_CACHE_PATH = os.path.join(HERE, ".access_token.json")
+TOKEN_REFRESH_MARGIN = 300           # refresh 5 minutes before the 1-hour expiry
 DB_PATH = os.path.join(HERE, "challans.db")
 
 # ---------------------------------------------------------------- http plumbing
@@ -100,6 +103,32 @@ class Books:
         self._token = None
         self._expires_at = 0.0
 
+    def _load_cached_token(self):
+        try:
+            with open(TOKEN_CACHE_PATH) as fh:
+                cached = json.load(fh)
+            if cached.get("dc") != DC:
+                return
+            token = cached.get("access_token")
+            expires_at = float(cached.get("expires_at") or 0)
+            if token and time.time() < expires_at - TOKEN_REFRESH_MARGIN:
+                self._token = token
+                self._expires_at = expires_at
+        except (OSError, ValueError, TypeError):
+            pass
+
+    def _save_cached_token(self):
+        tmp = TOKEN_CACHE_PATH + ".tmp"
+        try:
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as fh:
+                json.dump({"dc": DC, "access_token": self._token,
+                           "expires_at": self._expires_at}, fh)
+            os.replace(tmp, TOKEN_CACHE_PATH)
+            os.chmod(TOKEN_CACHE_PATH, 0o600)
+        except OSError:
+            pass
+
     def _mint(self):
         body = urllib.parse.urlencode({
             "grant_type": "refresh_token",
@@ -112,10 +141,13 @@ class Books:
             raise ZohoError("token refresh failed: %s" % {k: v for k, v in d.items()
                                                           if k not in ("access_token",)})
         self._token = d["access_token"]
-        self._expires_at = time.time() + int(d.get("expires_in", 3600)) - 60
+        self._expires_at = time.time() + int(d.get("expires_in", 3600))
+        self._save_cached_token()
 
     def _headers(self):
-        if self._token is None or time.time() >= self._expires_at:
+        if self._token is None:
+            self._load_cached_token()
+        if self._token is None or time.time() >= self._expires_at - TOKEN_REFRESH_MARGIN:
             self._mint()
         return {"Authorization": "Zoho-oauthtoken " + self._token}
 
@@ -130,6 +162,26 @@ class Books:
                 raise
             self._mint()                                  # token expired early
             return http_json(url, headers=self._headers())
+
+    def post(self, path, payload=None, params=None):
+        q = {"organization_id": ORG}
+        q.update(params or {})
+        url = "%s%s?%s" % (API_BASE, path, urllib.parse.urlencode(q))
+        body = (b"" if payload is None else
+                json.dumps(payload, ensure_ascii=False).encode("utf-8"))
+
+        def headers():
+            h = dict(self._headers())
+            h["Content-Type"] = "application/json;charset=UTF-8"
+            return h
+
+        try:
+            return http_json(url, data=body, headers=headers())
+        except urllib.error.HTTPError as e:
+            if e.code != 401:
+                raise
+            self._mint()                                  # token expired early
+            return http_json(url, data=body, headers=headers())
 
 
 def check_payload(d, what):
